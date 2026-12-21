@@ -1,4 +1,4 @@
-const { verifyToken, handleErrorResponse, throwError } = require('../utils/utils');
+const { verifyToken, handleErrorResponse, throwError } = require('../helpers/utils');
 const User = require("../models/userModel");
 
 const authenticate = async (req, res, next) => {

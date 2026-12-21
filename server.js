@@ -68,5 +68,5 @@ app.use("/event", eventRoutes);
 app.use("/website", websiteRoutes);
 
 app.listen(PORT, () => {
-  console.log(`API server is running properly✅`);
+  console.log(`API server is running properly 🌐`);
 });

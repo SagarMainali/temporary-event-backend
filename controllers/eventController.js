@@ -2,7 +2,9 @@ const mongoose = require("mongoose");
 const Event = require("../models/eventModel.js");
 const User = require("../models/userModel.js");
 const Website = require("../models/websiteModel.js");
-const { handleSuccessResponse, handleErrorResponse, throwError } = require("../utils/utils.js");
+const { handleSuccessResponse, handleErrorResponse, throwError } = require("../helpers/utils.js");
+const { userEventsKey } = require("../helpers/cacheKeys.js");
+const { getCache, setCache } = require("../helpers/cache.js");
 
 // create new event
 const createEvent = async (req, res) => {
@@ -48,15 +50,23 @@ const createEvent = async (req, res) => {
 // get all events of single user
 const getUserEvents = async (req, res) => {
     const userId = req.user.id;
+    const cacheKey = userEventsKey(userId);
 
     try {
+        const cachedEvents = await getCache(cacheKey);
+        if (cachedEvents) {
+            return handleSuccessResponse(res, 200, "Successfully fetched events", JSON.parse(cachedEvents));
+        }
+
         const events = await Event.find({ organizer: userId })
             .sort({ createdAt: -1 })
             .lean(); // newest first
 
-        handleSuccessResponse(res, 200, "Successfully fetched events", events)
+        setCache(cacheKey, JSON.stringify(events));
+
+        return handleSuccessResponse(res, 200, "Successfully fetched events", events);
     } catch (error) {
-        handleErrorResponse(res, error)
+        return handleErrorResponse(res, error);
     }
 };
 

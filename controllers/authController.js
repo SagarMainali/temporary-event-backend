@@ -1,5 +1,5 @@
 const User = require("../models/userModel");
-const { generateHashedPassword, comparePassword, generateToken, verifyToken, throwError, handleSuccessResponse, handleErrorResponse } = require("../utils/utils");
+const { generateHashedPassword, comparePassword, generateToken, verifyToken, throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils");
 const { senderEmailAddress, transporter } = require("../config/nodemailer");
 const validator = require("validator");
 

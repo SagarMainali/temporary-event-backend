@@ -6,7 +6,7 @@ const Submission = require("../models/submissionModel.js");
 const sendEmail = require("../helpers/sendEmail");
 const { uploadToCloudinary, deleteFromCloudinary } = require("../helpers/cloudinary.js");
 const _ = require("lodash");
-const { throwError, handleSuccessResponse, handleErrorResponse } = require("../utils/utils.js");
+const { throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils.js");
 const { extractSubdomain } = require("../helpers/extractSubdomain.js");
 
 // clone website from template(your first website)

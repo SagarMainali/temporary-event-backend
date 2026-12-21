@@ -1,5 +1,5 @@
 const Template = require("../models/templateModel.js");
-const { throwError, handleSuccessResponse, handleErrorResponse } = require("../utils/utils.js");
+const { throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils.js");
 
 // add new template
 const addTemplate = async (req, res) => {
