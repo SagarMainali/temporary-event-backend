@@ -4,7 +4,7 @@ const User = require("../models/userModel.js");
 const Website = require("../models/websiteModel.js");
 const { handleSuccessResponse, handleErrorResponse, throwError } = require("../helpers/utils.js");
 const { userEventsKey } = require("../helpers/cacheKeys.js");
-const { getCache, setCache } = require("../helpers/cache.js");
+const { getCache, setCache, getCacheAndRespond, setCacheAndRespond } = require("../helpers/cache.js");
 
 // create new event
 const createEvent = async (req, res) => {
@@ -53,18 +53,15 @@ const getUserEvents = async (req, res) => {
     const cacheKey = userEventsKey(userId);
 
     try {
-        const cachedEvents = await getCache(cacheKey);
-        if (cachedEvents) {
-            return handleSuccessResponse(res, 200, "Successfully fetched events", JSON.parse(cachedEvents));
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched events")) {
+            return;
         }
 
         const events = await Event.find({ organizer: userId })
             .sort({ createdAt: -1 })
             .lean(); // newest first
 
-        setCache(cacheKey, JSON.stringify(events));
-
-        return handleSuccessResponse(res, 200, "Successfully fetched events", events);
+        return setCacheAndRespond(cacheKey, events, res, "Successfully fetched events");
     } catch (error) {
         return handleErrorResponse(res, error);
     }
