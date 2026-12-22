@@ -1,10 +1,12 @@
 const Template = require("../models/templateModel.js");
 const { throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils.js");
-const { templates, template } = require("../helpers/cacheKeys.js");
+const { getTemplatesKey, getTemplateKey } = require("../helpers/cacheKeys.js");
 const { getCacheAndRespond, setCacheAndRespond, deleteCache } = require("../helpers/cache.js");
 
 // add new template
 const addTemplate = async (req, res) => {
+    const cacheKey = getTemplatesKey();
+
     try {
         const { templateName, description, previewImage, sections } = req.body;
 
@@ -20,7 +22,7 @@ const addTemplate = async (req, res) => {
         });
 
         await newTemplate.save();
-        await deleteCache("templates:all");
+        await deleteCache(cacheKey);
 
         handleSuccessResponse(res, 201, "Successfully added template")
     } catch (error) {
@@ -30,7 +32,7 @@ const addTemplate = async (req, res) => {
 
 // get all templates
 const getAllTemplates = async (_, res) => {
-    const cacheKey = templates;
+    const cacheKey = getTemplatesKey();
 
     try {
         if (await getCacheAndRespond(cacheKey, res, "Successfully fetched templates")) {
@@ -51,11 +53,10 @@ const getAllTemplates = async (_, res) => {
 // get single template
 const getTemplate = async (req, res) => {
     const { templateId } = req.params;
-    const cacheKey = template(templateId);
+    const cacheKey = getTemplateKey(templateId);
 
     try {
         if (await getCacheAndRespond(cacheKey, res, "Successfully fetched template")) {
-            console.log('cache hit')
             return; // send response and exit on cache hit 
         }
 
@@ -64,7 +65,6 @@ const getTemplate = async (req, res) => {
             throwError(404, "Template not found")
         }
 
-        console.log('cache miss')
         setCacheAndRespond(cacheKey, template, res, "Successfully fetched tempalte")
     } catch (error) {
         handleErrorResponse(res, error)

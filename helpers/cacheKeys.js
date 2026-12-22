@@ -1,7 +1,7 @@
 // templates
-export const templates = 'templates:all';
-export const template = (templateId) => `template:${templateId}`;
+export const getTemplatesKey = () => 'templates:all';
+export const getTemplateKey = (templateId) => `template:${templateId}`;
 
 // events
-export const userEventsKey = (userId) => `user:${userId}:events:all`
-export const userEvent = (userId, eventId) => `user:${userId}:event:${eventId}`
+export const getUserEventsKey = (userId) => `user:${userId}:events:all`
+export const getUserEventKey = (userId, eventId) => `user:${userId}:event:${eventId}`

@@ -3,16 +3,18 @@ const Event = require("../models/eventModel.js");
 const User = require("../models/userModel.js");
 const Website = require("../models/websiteModel.js");
 const { handleSuccessResponse, handleErrorResponse, throwError } = require("../helpers/utils.js");
-const { userEventsKey } = require("../helpers/cacheKeys.js");
-const { getCache, setCache, getCacheAndRespond, setCacheAndRespond } = require("../helpers/cache.js");
+const { getUserEventsKey, getUserEventKey } = require("../helpers/cacheKeys.js");
+const { getCacheAndRespond, setCacheAndRespond, deleteCache } = require("../helpers/cache.js");
 
 // create new event
 const createEvent = async (req, res) => {
     const session = await mongoose.startSession();
     session.startTransaction();
 
+    const userId = req.user.id;
+    const cacheKey = getUserEventsKey(userId);
+
     try {
-        const userId = req.user.id;
         const { eventName, description, location, date, time, expectedNumberOfPeople, phone, email } = req.body;
 
         // create the event
@@ -34,14 +36,16 @@ const createEvent = async (req, res) => {
         // Commit the transaction if both operations succeed
         await session.commitTransaction();
 
-        handleSuccessResponse(res, 201, "Successfully created event", event[0])
+        await deleteCache(cacheKey);
+
+        return handleSuccessResponse(res, 201, "Successfully created event", event[0])
     } catch (error) {
         // if any one db operation fails
         if (session.inTransaction()) {
             await session.abortTransaction();
         }
 
-        handleErrorResponse(res, error)
+        return handleErrorResponse(res, error)
     } finally {
         session.endSession();
     }
@@ -50,7 +54,7 @@ const createEvent = async (req, res) => {
 // get all events of single user
 const getUserEvents = async (req, res) => {
     const userId = req.user.id;
-    const cacheKey = userEventsKey(userId);
+    const cacheKey = getUserEventsKey(userId);
 
     try {
         if (await getCacheAndRespond(cacheKey, res, "Successfully fetched events")) {
@@ -71,8 +75,13 @@ const getUserEvents = async (req, res) => {
 const getSingleEvent = async (req, res) => {
     const { eventId } = req.params;
     const userId = req.user.id;
+    const cacheKey = getUserEventKey(userId, eventId);
 
     try {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched event")) {
+            return;
+        }
+
         const event = await Event.findById(eventId).lean();
 
         if (!event) {
@@ -84,9 +93,9 @@ const getSingleEvent = async (req, res) => {
             throwError(403, "Unauthorized to view this event")
         }
 
-        handleSuccessResponse(res, 200, "Successfully fetched event", event)
+        return setCacheAndRespond(cacheKey, event, res, "Successfully fetched events");
     } catch (error) {
-        handleErrorResponse(res, error)
+        return handleErrorResponse(res, error)
     }
 };
 
@@ -95,6 +104,9 @@ const updateEvent = async (req, res) => {
     const { eventId } = req.params;
     const userId = req.user.id;
     const updates = req.body;
+
+    const userEventsCacheKey = getUserEventsKey(userId);
+    const userEventCacheKey = getUserEventKey(userId, eventId);
 
     try {
         // const event = await Event.findById(eventId).select("organizer").lean();
@@ -123,9 +135,11 @@ const updateEvent = async (req, res) => {
             throwError(404, "Event not found or unauthorized");
         }
 
-        handleSuccessResponse(res, 200, "Successfully updated event", updatedEvent)
+        await deleteCache([userEventsCacheKey, userEventCacheKey]);
+
+        return handleSuccessResponse(res, 200, "Successfully updated event", updatedEvent)
     } catch (error) {
-        handleErrorResponse(res, error)
+        return handleErrorResponse(res, error)
     }
 };
 
@@ -133,6 +147,9 @@ const updateEvent = async (req, res) => {
 const deleteEvent = async (req, res) => {
     const { eventId } = req.params;
     const userId = req.user.id;
+
+    const userEventsCacheKey = getUserEventsKey(userId);
+    const userEventCacheKey = getUserEventKey(userId, eventId);
 
     const session = await mongoose.startSession();
     session.startTransaction();
@@ -164,14 +181,16 @@ const deleteEvent = async (req, res) => {
 
         await session.commitTransaction();
 
-        handleSuccessResponse(res, 200, "Successfully deleted event and linked website")
+        await deleteCache([userEventsCacheKey, userEventCacheKey]);
+
+        return handleSuccessResponse(res, 200, "Successfully deleted event");
     } catch (error) {
         // if any one db operation fails, abort the whole operation
         if (session.inTransaction()) {
             await session.abortTransaction();
         }
 
-        handleErrorResponse(res, error)
+        return handleErrorResponse(res, error)
     } finally {
         session.endSession();
     }

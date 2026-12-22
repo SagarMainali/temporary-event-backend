@@ -35,11 +35,16 @@ const setCacheAndRespond = (key, value, res, message = "Success", ttl = CACHE_TT
     return handleSuccessResponse(res, 200, message, value);
 };
 
-const deleteCache = async (key) => {
+const deleteCache = async (keys) => {
     try {
-        await redisClient.del(key);
+        // Normalize input to an array and filter out any accidental null/undefined/empty values
+        const keyList = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+
+        if (keyList.length === 0) return;
+
+        await redisClient.del(keyList);
     } catch (error) {
-        console.warn(`Redis DEL failed for ${key}:`, error.message);
+        console.warn(`Redis DEL failed for ${keys}:`, error.message);
     }
 };
 
