@@ -8,6 +8,8 @@ const { uploadToCloudinary, deleteFromCloudinary } = require("../helpers/cloudin
 const _ = require("lodash");
 const { throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils.js");
 const { extractSubdomain } = require("../helpers/extractSubdomain.js");
+const { getUserEventsKey, getUserEventKey, getTemplateKey, getUserWebsiteKey, getPublicWebsiteKey } = require("../helpers/cacheKeys.js");
+const { getCacheAndRespond, setCacheAndRespond, deleteCache, getCache, setCache } = require("../helpers/cache.js");
 
 // clone website from template(your first website)
 const cloneWebsiteFromTemplate = async (req, res) => {
@@ -42,14 +44,21 @@ const cloneWebsiteFromTemplate = async (req, res) => {
             throwError(403, "Unauthorized to add website to this event")
         }
 
-        // verify template existense in db with the templateId coming from client-side
-        const template = await Template.findById(templateId)
-            .select("sections")
-            .session(session)
-            .lean();
+        const templateCacheKey = getTemplateKey(templateId);
+        let template = await getCache(templateCacheKey);
 
-        if (!template) {
-            throwError(404, "Template not found")
+        if (!template) { // cache miss
+            // verify template existense in db with the templateId coming from client-side
+            template = await Template.findById(templateId)
+                // .select("sections") // avoid partial select for caching
+                .session(session)
+                .lean();
+
+            if (!template) {
+                throwError(404, "Template not found")
+            }
+
+            setCache(templateCacheKey, template);
         }
 
         // clone the actual template as event website temporarily
@@ -71,13 +80,15 @@ const cloneWebsiteFromTemplate = async (req, res) => {
 
         await session.commitTransaction();
 
-        handleSuccessResponse(res, 201, "Successfully cloned website from template", { websiteId: website._id })
+        await deleteCache([getUserEventsKey(userId), getUserEventKey(userId, eventId)]);
+
+        return handleSuccessResponse(res, 201, "Successfully cloned website from template", { websiteId: website._id });
     } catch (error) {
         if (session.inTransaction()) {
             await session.abortTransaction();
         }
 
-        handleErrorResponse(res, error)
+        return handleErrorResponse(res, error)
     } finally {
         session.endSession();
     }
@@ -86,24 +97,31 @@ const cloneWebsiteFromTemplate = async (req, res) => {
 // get cloned website for display/edit(authenticated user)
 const getWebsite = async (req, res) => {
     const { websiteId } = req.params;
+    const userId = req.user.id;
+
+    const cacheKey = getUserWebsiteKey(userId, websiteId);
 
     try {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched website")) {
+            return;
+        }
+
         const website = await Website.findById(websiteId)
-            .populate({
-                path: "belongsToThisEvent",
-                select: "eventName organizer email",
-            })
-            .populate({
-                path: "baseTemplate",
-                select: "templateName",
-            })
+            // .populate({
+            //     path: "belongsToThisEvent",
+            //     select: "eventName organizer email",
+            // })
+            // .populate({
+            //     path: "baseTemplate",
+            //     select: "templateName",
+            // })
             .lean();
 
         if (!website) {
             throwError(404, "Website not found")
         }
 
-        handleSuccessResponse(res, 200, "Successfully fetched website", website)
+        setCacheAndRespond(cacheKey, website, res, "Successfully fetched website");
     } catch (error) {
         handleErrorResponse(res, error)
     }
@@ -374,8 +392,13 @@ const unpublishWebsite = async (req, res) => {
 // get website for visitor
 const getPublicWebsite = async (req, res) => {
     const { subdomain } = req.params;
+    const cacheKey = getPublicWebsiteKey(subdomain);
 
     try {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched website")) {
+            return;
+        }
+
         const website = await Website.findOne({ subdomain, published: true })
             // .populate({
             //     path: "belongsToThisEvent",
@@ -387,7 +410,7 @@ const getPublicWebsite = async (req, res) => {
             throwError(404, "Website not found")
         }
 
-        handleSuccessResponse(res, 200, "Successfully fetched website", website)
+        setCacheAndRespond(cacheKey, website, res, "Successfully fetched website");
     } catch (error) {
         handleErrorResponse(res, error)
     }

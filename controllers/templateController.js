@@ -65,7 +65,7 @@ const getTemplate = async (req, res) => {
             throwError(404, "Template not found")
         }
 
-        setCacheAndRespond(cacheKey, template, res, "Successfully fetched tempalte")
+        setCacheAndRespond(cacheKey, template, res, "Successfully fetched template")
     } catch (error) {
         handleErrorResponse(res, error)
     }
