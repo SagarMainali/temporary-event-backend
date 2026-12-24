@@ -1,5 +1,5 @@
 const { verifyToken, handleErrorResponse, throwError } = require('../helpers/utils');
-const User = require("../models/userModel");
+// const User = require("../models/userModel");
 
 const authenticate = async (req, res, next) => {
   const errorMessage = "Authentication failed. Invalid token or missing token!";
@@ -17,12 +17,6 @@ const authenticate = async (req, res, next) => {
       // If the token is invalid or expired, handle the error (e.g., return 401)
 
       throwError(result.statusCode, result.errorMessage)
-    }
-
-    // Check if the user exists in the database
-    const user = await User.findById(result.payload?.id);
-    if (!user) {
-      throwError(404, "User not found")
     }
 
     // attach user id on req.user obj 

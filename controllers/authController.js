@@ -214,6 +214,12 @@ const refreshAccessToken = async (req, res) => {
 
     const userId = result.payload.id;
 
+    // Check if the user exists in the database
+    const user = await User.findById(userId).select("_id").lean();
+    if (!user) {
+      throwError(404, "User not found")
+    }
+
     const newAccessToken = generateToken(userId, process.env.JWT_SECRET_ACCESS, "15m");
 
     res.cookie("access_token", newAccessToken, {
