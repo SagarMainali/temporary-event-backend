@@ -8,16 +8,16 @@ const upload = require('../middleware/fileUpload.js');
 const router = express.Router();
 
 router
-    .get("/public/:subdomain", getPublicWebsite)
+    .get("/:subdomain/public", getPublicWebsite)
     .get("/published", authenticate, getPublishedWebsites)
-    .get("/section/:websiteId/:sectionId", authenticate, getSection)
-    .get("/private/:websiteId", authenticate, getWebsite)
+    .get("/:websiteId/section/:sectionId", authenticate, getSection)
+    .get("/:websiteId/private", authenticate, getWebsite)
     .post("/create", authenticate, cloneWebsiteFromTemplate)
-    .patch("/save/:websiteId", authenticate, saveWebsite)
-    .patch("/section/:websiteId/:sectionId", authenticate, upload.any(), updateSection)
-    .delete("/:websiteId", authenticate, deleteWebsite)
-    .patch("/publish/:websiteId", authenticate, publishWebsite)
-    .patch("/unpublish/:websiteId", authenticate, unpublishWebsite)
+    .patch("/:websiteId/save", authenticate, saveWebsite)
+    .patch("/:websiteId/section/:sectionId", authenticate, upload.any(), updateSection)
+    .delete("/:websiteId/delete", authenticate, deleteWebsite)
+    .patch("/:websiteId/publish", authenticate, publishWebsite)
+    .patch("/:websiteId/unpublish", authenticate, unpublishWebsite)
     .post("/sendEmail", handleFormSubmission)
     .get("/submissions", authenticate, getSubmissions)
 
