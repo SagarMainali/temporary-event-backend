@@ -8,7 +8,7 @@ const { uploadToCloudinary, deleteFromCloudinary } = require("../helpers/cloudin
 const _ = require("lodash");
 const { throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils.js");
 const { extractSubdomain } = require("../helpers/extractSubdomain.js");
-const { getUserEventsKey, getUserEventKey, getTemplateKey, getUserWebsiteKey, getPublicWebsiteKey, getUserWebsiteSectionKey, getPublishedWebsitesKey, getUserSubmissionsKey } = require("../helpers/cacheKeys.js");
+const { getUserEventsKey, getUserEventKey, getTemplateKey, getUserWebsiteKey, getPublicWebsiteKey, getUserWebsiteSectionKey, getPublishedWebsitesKey, getUserSubmissionsKey, getSubdomainOrganizerKey } = require("../helpers/cacheKeys.js");
 const { getCacheAndRespond, setCacheAndRespond, deleteCache, getCache, setCache } = require("../helpers/cache.js");
 
 // clone website from template(your first website)
@@ -416,6 +416,7 @@ const unpublishWebsite = async (req, res) => {
         }
 
         const publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
+        const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(website.subdomain);
 
         website.published = false;
         website.url = null;
@@ -424,7 +425,7 @@ const unpublishWebsite = async (req, res) => {
 
         await website.save();
 
-        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, publishedWebsitesCacheKey]);
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, publishedWebsitesCacheKey, subdomainOrganizerCacheKey]);
 
         handleSuccessResponse(res, 200, "Successfully unpublished website")
     } catch (error) {
@@ -529,9 +530,11 @@ const deleteWebsite = async (req, res) => {
 
         let publicWebsiteCacheKey = null;
         let publishedWebsitesCacheKey = null;
+        let subdomainOrganizerCacheKey = null;
         if (website.published && website.subdomain) {
             publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
             publishedWebsitesCacheKey = getPublishedWebsitesKey();
+            subdomainOrganizerCacheKey = getSubdomainOrganizerKey(website.subdomain);
         }
 
         // ensure current user is the event organizer
@@ -551,7 +554,7 @@ const deleteWebsite = async (req, res) => {
 
         await session.commitTransaction();
 
-        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, publishedWebsitesCacheKey]);
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, publishedWebsitesCacheKey, subdomainOrganizerCacheKey]);
 
         handleSuccessResponse(res, 200, "Successfully deleted website")
     } catch (error) {
@@ -567,7 +570,6 @@ const deleteWebsite = async (req, res) => {
 
 // save formdata and send email(form filler)
 const handleFormSubmission = async (req, res) => {
-    // const { firstname, lastname, phone, description, visitorEmail, organizerEmail } = req.body;
     const { firstname, lastname, phone, description, visitorEmail } = req.body;
 
     try {
@@ -580,25 +582,31 @@ const handleFormSubmission = async (req, res) => {
             throwError(400, "Required: visitorEmail");
         }
 
-        // if (!organizerEmail) {
-        //     throwError(400, "Required: organizerEmail");
-        // }
+        const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(subdomain);
 
-        // Identify the organizer from the subdomain to link this visitor data to their account
-        const website = await Website.findOne({ subdomain, published: true })
-            .select("belongsToThisEvent") // Skips loading heavy sections data
-            .populate({
-                path: "belongsToThisEvent",
-                select: "organizer -_id",
-            })
-            .lean();
+        let userId = await getCache(subdomainOrganizerCacheKey);
 
-        const userId = website?.belongsToThisEvent?.organizer;
-
-        // website exist but user not found
         if (!userId) {
-            throwError(404, "Website or organizer doesn't exist");
+            // Identify the organizer from the subdomain to link this visitor data to their account
+            const website = await Website.findOne({ subdomain, published: true })
+                .select("belongsToThisEvent") // Skips loading heavy sections data
+                .populate({
+                    path: "belongsToThisEvent",
+                    select: "organizer -_id",
+                })
+                .lean();
+
+            userId = website?.belongsToThisEvent?.organizer?.toString();
+
+            // website exist but user not found
+            if (!userId) {
+                throwError(404, "Website or organizer doesn't exist");
+            }
+
+            setCache(subdomainOrganizerCacheKey, userId);
         }
+
+        const userSubmissionsCacheKey = getUserSubmissionsKey(userId);
 
         // Attach the verified subdomain to the payload
         const submissionPayload = {
@@ -607,39 +615,32 @@ const handleFormSubmission = async (req, res) => {
             phone,
             description,
             visitorEmail,
-            // organizerEmail,
             subdomain,
         };
 
-        // 1. Save form data immediately with default "pending" status
-        const savedSubmission = await Submission.create({
-            ...submissionPayload,
-            organizer: userId
-        });
-
-        // 2. Attempt to send the email in an isolated try/catch
+        let emailStatus = "sent";
         try {
             await sendEmail(submissionPayload);
-
-            // Update status to "sent"
-            savedSubmission.emailStatus = "sent";
-            await savedSubmission.save();
-
-            handleSuccessResponse(res, 200, "Form data saved and email sent");
         } catch (emailErr) {
-            // Update status to "failed" and log the error message
-            savedSubmission.emailStatus = "failed";
-            // savedSubmission.emailError = emailErr.message;
-            await savedSubmission.save();
-
-            // Decide how you want to respond to the frontend:
-            // Option A: Throw an error so the user knows the email failed
-            // throwError(500, "Form data saved, but failed to send email");
-
-            // Option B: Return 200/207 if saving the form is the primary goal
-            handleSuccessResponse(res, 200, "Form saved, email failed");
+            emailStatus = "failed";
         }
 
+        // save submission once + invalidate organizer cache in parallel
+        await Promise.all([
+            Submission.create({
+                ...submissionPayload,
+                organizer: userId,
+                emailStatus,
+            }),
+            deleteCache(userSubmissionsCacheKey),
+        ]);
+
+        const message =
+            emailStatus === "sent"
+                ? "Form data saved and email sent"
+                : "Form saved, email failed";
+
+        handleSuccessResponse(res, 200, message);
     } catch (error) {
         handleErrorResponse(res, error);
     }
