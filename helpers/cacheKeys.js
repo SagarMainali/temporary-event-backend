@@ -1,5 +1,5 @@
 // templates
-export const getTemplatesKey = () => 'templates:all';
+export const getTemplatesKey = () => 'template:all';
 export const getTemplateKey = (templateId) => `template:${templateId}`;
 
 // events
