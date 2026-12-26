@@ -3,7 +3,7 @@ const Event = require("../models/eventModel.js");
 const User = require("../models/userModel.js");
 const Website = require("../models/websiteModel.js");
 const { handleSuccessResponse, handleErrorResponse, throwError } = require("../helpers/utils.js");
-const { getUserEventsKey, getUserEventKey } = require("../helpers/cacheKeys.js");
+const { getUserEventsKey, getUserEventKey, getUserWebsiteKey, getUserPublishedWebsitesKey, getPublicWebsiteKey, getSubdomainOrganizerKey } = require("../helpers/cacheKeys.js");
 const { getCacheAndRespond, setCacheAndRespond, deleteCache } = require("../helpers/cache.js");
 
 // create new event
@@ -148,14 +148,15 @@ const deleteEvent = async (req, res) => {
     const { eventId } = req.params;
     const userId = req.user.id;
 
-    const userEventsCacheKey = getUserEventsKey(userId);
-    const userEventCacheKey = getUserEventKey(userId, eventId);
-
     const session = await mongoose.startSession();
     session.startTransaction();
 
     try {
-        const event = await Event.findById(eventId).select("organizer").session(session).lean();
+        const event = await Event.findById(eventId)
+            .select("organizer website")
+            .session(session)
+            .lean();
+
         if (!event) {
             throwError(404, "Event not found")
         }
@@ -164,9 +165,17 @@ const deleteEvent = async (req, res) => {
             throwError(403, "Unauthorized to delete this event")
         }
 
+        let deletedWebsite = null;
+        if (event.website) {
+            deletedWebsite = await Website.findByIdAndDelete(event.website)
+                .select("subdomain published")
+                .session(session)
+                .lean();
+        }
+
         // delete linked website if ever created
         // await Website.findOneAndDelete({ belongsToThisEvent: eventId }).session(session);
-        await Website.deleteOne({ belongsToThisEvent: eventId }).session(session); // Use deleteOne / updateOne when you don't need the deleted/updated doc returned
+        // await Website.deleteOne({ belongsToThisEvent: eventId }).session(session); // Use deleteOne / updateOne when you don't need the deleted/updated doc returned
 
         // Delete the event
         // await Event.findByIdAndDelete(eventId).session(session);
@@ -181,7 +190,23 @@ const deleteEvent = async (req, res) => {
 
         await session.commitTransaction();
 
-        await deleteCache([userEventsCacheKey, userEventCacheKey]);
+        // delete cache
+        const keysToDelete = [getUserEventsKey(userId), getUserEventKey(userId, eventId)];
+
+        if (deletedWebsite) {
+            keysToDelete.push(getUserWebsiteKey(userId, event.website)); // push this particular website key
+            if (deletedWebsite.published && deletedWebsite.subdomain) {
+                const { subdomain } = deletedWebsite;
+
+                const publicWebsiteCacheKey = getPublicWebsiteKey(subdomain);
+                const userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId, subdomain);
+                const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(subdomain);
+
+                keysToDelete.push(publicWebsiteCacheKey, userPublishedWebsitesCacheKey, subdomainOrganizerCacheKey);
+            }
+        }
+
+        await deleteCache(keysToDelete);
 
         return handleSuccessResponse(res, 200, "Successfully deleted event");
     } catch (error) {
