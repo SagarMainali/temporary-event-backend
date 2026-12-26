@@ -8,8 +8,8 @@ const { uploadToCloudinary, deleteFromCloudinary } = require("../helpers/cloudin
 const _ = require("lodash");
 const { throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils.js");
 const { extractSubdomain } = require("../helpers/extractSubdomain.js");
-const { getUserEventsKey, getUserEventKey, getTemplateKey, getUserWebsiteKey, getPublicWebsiteKey, getUserWebsiteSectionKey, getPublishedWebsitesKey, getUserSubmissionsKey, getSubdomainOrganizerKey } = require("../helpers/cacheKeys.js");
-const { getCacheAndRespond, setCacheAndRespond, deleteCache, getCache, setCache } = require("../helpers/cache.js");
+const { getUserEventsKey, getUserEventKey, getTemplateKey, getUserWebsiteKey, getPublicWebsiteKey, getUserWebsiteSectionKey, getUserPublishedWebsitesKey, getUserSubmissionsKey, getSubdomainOrganizerKey } = require("../helpers/cacheKeys.js");
+const { getCacheAndRespond, setCacheAndRespond, deleteCache, getCache, setCache, setNegativeCache } = require("../helpers/cache.js");
 
 // clone website from template(your first website)
 const cloneWebsiteFromTemplate = async (req, res) => {
@@ -34,14 +34,14 @@ const cloneWebsiteFromTemplate = async (req, res) => {
             throwError(404, "Event not found")
         }
 
-        // if the event website has already been made
-        if (event.website) {
-            throwError(409, "Website already exists for this event")
-        }
-
         // afterwards check if this event actually belongs to the logged in user
         if (event.organizer.toString() !== userId) {
             throwError(403, "Unauthorized to add website to this event")
+        }
+
+        // if the event website has already been made
+        if (event.website) {
+            throwError(409, "Website already exists for this event")
         }
 
         const templateCacheKey = getTemplateKey(templateId);
@@ -185,16 +185,16 @@ const updateSection = async (req, res) => {
             throwError(404, "Website not found")
         }
 
-        let publicWebsiteCacheKey = null;
-        let publishedWebsitesCacheKey = null;
-        if (website.published && website.subdomain) {
-            publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
-            publishedWebsitesCacheKey = getPublishedWebsitesKey(website.subdomain);
-        }
-
         // ensure current user is the event organizer
         if (website.belongsToThisEvent.organizer.toString() !== userId) {
             throwError(403, "Unauthorized to edit this website")
+        }
+
+        let publicWebsiteCacheKey = null;
+        let userPublishedWebsitesCacheKey = null;
+        if (website.published && website.subdomain) {
+            publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
+            userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
         }
 
         // verify section existence
@@ -256,7 +256,7 @@ const updateSection = async (req, res) => {
 
         await website.save();
 
-        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, sectionCacheKey, publishedWebsitesCacheKey]);
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, sectionCacheKey, userPublishedWebsitesCacheKey]);
 
         handleSuccessResponse(res, 200, "Successfully updated section", section)
     } catch (error) {
@@ -289,10 +289,10 @@ const saveWebsite = async (req, res) => {
         }
 
         let publicWebsiteCacheKey = null;
-        let publishedWebsitesCacheKey = null;
+        let userPublishedWebsitesCacheKey = null;
         if (website.published && website.subdomain) {
             publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
-            publishedWebsitesCacheKey = getPublishedWebsitesKey(website.subdomain);
+            userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
         }
 
         const imagesToDelete = [];
@@ -320,7 +320,7 @@ const saveWebsite = async (req, res) => {
 
         await website.save();
 
-        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, publishedWebsitesCacheKey]);
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, userPublishedWebsitesCacheKey]);
 
         // intentionally deleting without waiting for faster response
         if (imagesToDelete.length > 0) {
@@ -340,7 +340,13 @@ const publishWebsite = async (req, res) => {
     const userId = req.user.id;
 
     const userWebsiteCacheKey = getUserWebsiteKey(userId, websiteId);
-    const publishedWebsitesCacheKey = getPublishedWebsitesKey();
+    const userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
+    const publicWebsiteCacheKey = getPublicWebsiteKey(subdomain); // website cache for this subdomain may not exist yet, though a negative cache still might (JIC)
+    const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(subdomain); // negative cache might be active
+
+    // Q. Why manual invalidation of negative caching?
+    // A: Random subdomain activates negative caching and a valid user might publish a website with that random subdomain before specified TTL.
+    // so keys associated with that subdomain should be cleared to avoid staleness/not found.
 
     try {
         // validate subdomain
@@ -384,7 +390,7 @@ const publishWebsite = async (req, res) => {
 
         await website.save();
 
-        await deleteCache([userWebsiteCacheKey, publishedWebsitesCacheKey]);
+        await deleteCache([userWebsiteCacheKey, userPublishedWebsitesCacheKey, publicWebsiteCacheKey, subdomainOrganizerCacheKey]);
 
         handleSuccessResponse(res, 200, "Successfully published website", {
             // url: website.url,
@@ -400,7 +406,7 @@ const unpublishWebsite = async (req, res) => {
     const userId = req.user.id;
 
     const userWebsiteCacheKey = getUserWebsiteKey(userId, websiteId);
-    const publishedWebsitesCacheKey = getPublishedWebsitesKey();
+    const userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
 
     try {
         const website = await Website.findById(websiteId).select(
@@ -425,7 +431,7 @@ const unpublishWebsite = async (req, res) => {
 
         await website.save();
 
-        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, publishedWebsitesCacheKey, subdomainOrganizerCacheKey]);
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, userPublishedWebsitesCacheKey, subdomainOrganizerCacheKey]);
 
         handleSuccessResponse(res, 200, "Successfully unpublished website")
     } catch (error) {
@@ -440,7 +446,7 @@ const getPublicWebsite = async (req, res) => {
     const cacheKey = getPublicWebsiteKey(subdomain);
 
     try {
-        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched website")) {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched website", "Website not found")) {
             return;
         }
 
@@ -452,6 +458,7 @@ const getPublicWebsite = async (req, res) => {
             .lean();
 
         if (!website) {
+            setNegativeCache(cacheKey);
             throwError(404, "Website not found")
         }
 
@@ -464,7 +471,7 @@ const getPublicWebsite = async (req, res) => {
 // get all publised websites of a particular organizer
 const getPublishedWebsites = async (req, res) => {
     const userId = req.user.id;
-    const cacheKey = getPublishedWebsitesKey();
+    const cacheKey = getUserPublishedWebsitesKey(userId);
 
     try {
         if (await getCacheAndRespond(cacheKey, res, "Successfully fetched published websites")) {
@@ -487,16 +494,23 @@ const getPublishedWebsites = async (req, res) => {
             })
             .lean();
 
-        if (!events.length) {
-            throwError(404, "Events don't even exist to fetch published websites")
-        }
+        // if (!events.length) {
+        //     throwError(404, "Events don't even exist to fetch published websites")
+        // }
 
-        const publishedWebsites = events.map(({ eventName, website }) => (
-            {
+        // const publishedWebsites = events.map(({ eventName, website }) => (
+        //     {
+        //         eventName,
+        //         website
+        //     }
+        // )).filter(event => event.website);
+
+        const publishedWebsites = events
+            .filter(event => event.website) // Filter first to avoid unnecessary object creation
+            .map(({ eventName, website }) => ({
                 eventName,
                 website
-            }
-        )).filter(event => event.website);
+            }));
 
         setCacheAndRespond(cacheKey, publishedWebsites, res, "Successfully fetched published websites");
     } catch (error) {
@@ -528,18 +542,18 @@ const deleteWebsite = async (req, res) => {
             throwError(404, "Website not found")
         }
 
-        let publicWebsiteCacheKey = null;
-        let publishedWebsitesCacheKey = null;
-        let subdomainOrganizerCacheKey = null;
-        if (website.published && website.subdomain) {
-            publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
-            publishedWebsitesCacheKey = getPublishedWebsitesKey();
-            subdomainOrganizerCacheKey = getSubdomainOrganizerKey(website.subdomain);
-        }
-
         // ensure current user is the event organizer
         if (website.belongsToThisEvent.organizer.toString() !== userId) {
             throwError(403, "Unauthorized to delete this website")
+        }
+
+        let publicWebsiteCacheKey = null;
+        let userPublishedWebsitesCacheKey = null;
+        let subdomainOrganizerCacheKey = null;
+        if (website.published && website.subdomain) {
+            publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
+            userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
+            subdomainOrganizerCacheKey = getSubdomainOrganizerKey(website.subdomain);
         }
 
         // delete the website
@@ -554,7 +568,14 @@ const deleteWebsite = async (req, res) => {
 
         await session.commitTransaction();
 
-        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, publishedWebsitesCacheKey, subdomainOrganizerCacheKey]);
+        await deleteCache([
+            userWebsiteCacheKey,
+            publicWebsiteCacheKey,
+            userPublishedWebsitesCacheKey,
+            subdomainOrganizerCacheKey,
+            getUserEventKey(userId, website.belongsToThisEvent._id),
+            getUserEventsKey(userId)
+        ]);
 
         handleSuccessResponse(res, 200, "Successfully deleted website")
     } catch (error) {
@@ -583,8 +604,7 @@ const handleFormSubmission = async (req, res) => {
         }
 
         const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(subdomain);
-
-        let userId = await getCache(subdomainOrganizerCacheKey);
+        let userId = await getCache(subdomainOrganizerCacheKey, "Website or organizer doesn't exist");
 
         if (!userId) {
             // Identify the organizer from the subdomain to link this visitor data to their account
@@ -599,7 +619,9 @@ const handleFormSubmission = async (req, res) => {
             userId = website?.belongsToThisEvent?.organizer?.toString();
 
             // website exist but user not found
+            // this usually happens when bots try to hit the endpoint with random subdomain that doesn't exist(if subdomain exists, it is always associated with the userId)
             if (!userId) {
+                setNegativeCache(subdomainOrganizerCacheKey);
                 throwError(404, "Website or organizer doesn't exist");
             }
 
@@ -625,15 +647,13 @@ const handleFormSubmission = async (req, res) => {
             emailStatus = "failed";
         }
 
-        // save submission once + invalidate organizer cache in parallel
-        await Promise.all([
-            Submission.create({
-                ...submissionPayload,
-                organizer: userId,
-                emailStatus,
-            }),
-            deleteCache(userSubmissionsCacheKey),
-        ]);
+        await Submission.create({
+            ...submissionPayload,
+            organizer: userId,
+            emailStatus,
+        });
+
+        await deleteCache(userSubmissionsCacheKey);
 
         const message =
             emailStatus === "sent"

@@ -8,8 +8,8 @@ export const getUserEventKey = (userId, eventId) => `user:${userId}:event:${even
 
 // websites
 export const getUserWebsiteKey = (userId, websiteId) => `user:${userId}:website:${websiteId}`;
-export const getPublicWebsiteKey = (subdomain) => `website:${subdomain}`
+export const getPublicWebsiteKey = (subdomain) => `website:subdomain:${subdomain}` // public
 export const getUserWebsiteSectionKey = (userId, websiteId, sectionId) => `user:${userId}:website:${websiteId}:section:${sectionId}`;
-export const getPublishedWebsitesKey = () => 'website:published';
+export const getUserPublishedWebsitesKey = (userId) => `user:${userId}:website:published`;
 export const getUserSubmissionsKey = (userId) => `user:${userId}:submission:all`;
-export const getSubdomainOrganizerKey = (subdomain) => `subdomain:${subdomain}:organizer`;
+export const getSubdomainOrganizerKey = (subdomain) => `organizer:subdomain:${subdomain}`; // public

@@ -1,27 +1,41 @@
 const redisClient = require('../config/redis');
-const { handleSuccessResponse } = require('./utils');
+const { handleSuccessResponse, throwError } = require('./utils');
 
-const CACHE_TTL_SECONDS = 86400; // 24hrs
+const DEFAULT_CACHE_TTL_SECONDS = 86400; // 24hrs
+const NOT_FOUND_SENTINEL = "__NOT_FOUND__";
+const NEGATIVE_CACHE_TTL_SECONDS = 60;
 
-const getCache = async (key) => {
+// handle cache-hit, cache-miss and negative caching
+const getCache = async (key, notFoundMessage = "Resource not found") => {
     try {
-        const value = await redisClient.get(key);
-        return value !== null ? JSON.parse(value) : null;
+        const data = await redisClient.get(key);
+        if (!data) return null;
+
+        const parsed = JSON.parse(data);
+
+        if (parsed === NOT_FOUND_SENTINEL) {
+            throwError(404, notFoundMessage);
+        }
+
+        return parsed;
     } catch (error) {
+        // Re-throw intentional 404s, swallow Redis connection errors
+        if (error.statusCode === 404) throw error;
         console.warn(`Redis GET failed for ${key}:`, error.message);
         return null;
     }
-}
+};
 
-const getCacheAndRespond = async (key, res, message = "Success") => {
-    const cached = await getCache(key);
+const getCacheAndRespond = async (key, res, message = "Success", notFoundMessage = "Resource not found") => {
+    const cached = await getCache(key, notFoundMessage);
     if (cached === null) return false;
 
     handleSuccessResponse(res, 200, message, cached);
     return true;
 };
 
-const setCache = async (key, value, ttl = CACHE_TTL_SECONDS) => {
+
+const setCache = async (key, value, ttl = DEFAULT_CACHE_TTL_SECONDS) => {
     if (value === undefined) return;
     try {
         await redisClient.setEx(key, ttl, JSON.stringify(value));
@@ -30,7 +44,11 @@ const setCache = async (key, value, ttl = CACHE_TTL_SECONDS) => {
     }
 }
 
-const setCacheAndRespond = (key, value, res, message = "Success", ttl = CACHE_TTL_SECONDS) => {
+const setNegativeCache = (key, ttl = NEGATIVE_CACHE_TTL_SECONDS) => {
+    setCache(key, NOT_FOUND_SENTINEL, ttl);
+};
+
+const setCacheAndRespond = (key, value, res, message = "Success", ttl = DEFAULT_CACHE_TTL_SECONDS) => {
     setCache(key, value, ttl);
     return handleSuccessResponse(res, 200, message, value);
 };
@@ -53,6 +71,7 @@ module.exports = {
     getCache,
     getCacheAndRespond,
     setCache,
+    setNegativeCache,
     setCacheAndRespond,
     deleteCache
 };
