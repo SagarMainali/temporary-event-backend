@@ -7,6 +7,8 @@ const NEGATIVE_CACHE_TTL_SECONDS = 60;
 
 // handle cache-hit, cache-miss and negative caching
 const getCache = async (key, notFoundMessage = "Resource not found") => {
+    if (!redisClient.isReady) return null;
+
     try {
         const data = await redisClient.get(key);
         if (!data) return null;
@@ -36,6 +38,8 @@ const getCacheAndRespond = async (key, res, message = "Success", notFoundMessage
 
 
 const setCache = async (key, value, ttl = DEFAULT_CACHE_TTL_SECONDS) => {
+    if (!redisClient.isReady) return null;
+
     if (value === undefined) return;
     try {
         await redisClient.setEx(key, ttl, JSON.stringify(value));
@@ -45,6 +49,8 @@ const setCache = async (key, value, ttl = DEFAULT_CACHE_TTL_SECONDS) => {
 }
 
 const setNegativeCache = (key, ttl = NEGATIVE_CACHE_TTL_SECONDS) => {
+    if (!redisClient.isReady) return null;
+
     setCache(key, NOT_FOUND_SENTINEL, ttl);
 };
 
@@ -54,6 +60,8 @@ const setCacheAndRespond = (key, value, res, message = "Success", ttl = DEFAULT_
 };
 
 const deleteCache = async (keys) => {
+    if (!redisClient.isReady) return null;
+    
     try {
         // Normalize input to an array and filter out any accidental null/undefined/empty values
         const keyList = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
