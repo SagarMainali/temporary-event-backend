@@ -6,8 +6,10 @@ const Submission = require("../models/submissionModel.js");
 const sendEmail = require("../helpers/sendEmail");
 const { uploadToCloudinary, deleteFromCloudinary } = require("../helpers/cloudinary.js");
 const _ = require("lodash");
-const { throwError, handleSuccessResponse, handleErrorResponse } = require("../utils/utils.js");
+const { throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils.js");
 const { extractSubdomain } = require("../helpers/extractSubdomain.js");
+const { getUserEventsKey, getUserEventKey, getTemplateKey, getUserWebsiteKey, getPublicWebsiteKey, getUserWebsiteSectionKey, getUserPublishedWebsitesKey, getUserSubmissionsKey, getSubdomainOrganizerKey } = require("../helpers/cacheKeys.js");
+const { getCacheAndRespond, setCacheAndRespond, deleteCache, getCache, setCache, setNegativeCache } = require("../helpers/cache.js");
 
 // clone website from template(your first website)
 const cloneWebsiteFromTemplate = async (req, res) => {
@@ -32,24 +34,31 @@ const cloneWebsiteFromTemplate = async (req, res) => {
             throwError(404, "Event not found")
         }
 
-        // if the event website has already been made
-        if (event.website) {
-            throwError(409, "Website already exists for this event")
-        }
-
         // afterwards check if this event actually belongs to the logged in user
         if (event.organizer.toString() !== userId) {
             throwError(403, "Unauthorized to add website to this event")
         }
 
-        // verify template existense in db with the templateId coming from client-side
-        const template = await Template.findById(templateId)
-            .select("sections")
-            .session(session)
-            .lean();
+        // if the event website has already been made
+        if (event.website) {
+            throwError(409, "Website already exists for this event")
+        }
 
-        if (!template) {
-            throwError(404, "Template not found")
+        const templateCacheKey = getTemplateKey(templateId);
+        let template = await getCache(templateCacheKey);
+
+        if (!template) { // cache miss
+            // verify template existense in db with the templateId coming from client-side
+            template = await Template.findById(templateId)
+                // .select("sections") // avoid partial select for caching
+                .session(session)
+                .lean();
+
+            if (!template) {
+                throwError(404, "Template not found")
+            }
+
+            setCache(templateCacheKey, template);
         }
 
         // clone the actual template as event website temporarily
@@ -71,13 +80,15 @@ const cloneWebsiteFromTemplate = async (req, res) => {
 
         await session.commitTransaction();
 
-        handleSuccessResponse(res, 201, "Successfully cloned website from template", { websiteId: website._id })
+        await deleteCache([getUserEventsKey(userId), getUserEventKey(userId, eventId)]);
+
+        return handleSuccessResponse(res, 201, "Successfully cloned website from template", { websiteId: website._id });
     } catch (error) {
         if (session.inTransaction()) {
             await session.abortTransaction();
         }
 
-        handleErrorResponse(res, error)
+        return handleErrorResponse(res, error)
     } finally {
         session.endSession();
     }
@@ -86,24 +97,31 @@ const cloneWebsiteFromTemplate = async (req, res) => {
 // get cloned website for display/edit(authenticated user)
 const getWebsite = async (req, res) => {
     const { websiteId } = req.params;
+    const userId = req.user.id;
+
+    const cacheKey = getUserWebsiteKey(userId, websiteId);
 
     try {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched website")) {
+            return;
+        }
+
         const website = await Website.findById(websiteId)
-            .populate({
-                path: "belongsToThisEvent",
-                select: "eventName organizer email",
-            })
-            .populate({
-                path: "baseTemplate",
-                select: "templateName",
-            })
+            // .populate({
+            //     path: "belongsToThisEvent",
+            //     select: "eventName organizer email",
+            // })
+            // .populate({
+            //     path: "baseTemplate",
+            //     select: "templateName",
+            // })
             .lean();
 
         if (!website) {
             throwError(404, "Website not found")
         }
 
-        handleSuccessResponse(res, 200, "Successfully fetched website", website)
+        setCacheAndRespond(cacheKey, website, res, "Successfully fetched website");
     } catch (error) {
         handleErrorResponse(res, error)
     }
@@ -112,14 +130,21 @@ const getWebsite = async (req, res) => {
 // get section of particular website
 const getSection = async (req, res) => {
     const { websiteId, sectionId } = req.params;
+    const userId = req.user.id;
+    const cacheKey = getUserWebsiteSectionKey(userId, websiteId, sectionId);
 
     try {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched section")) {
+            return;
+        }
+
         const website = await Website.findById(websiteId)
-            .select("sections belongsToThisEvent")
-            .populate({
-                path: "belongsToThisEvent",
-                select: "organizer",
-            })
+            .select("sections")
+            // .select("sections belongsToThisEvent")
+            // .populate({
+            //     path: "belongsToThisEvent",
+            //     select: "organizer",
+            // })
             .lean();
 
         if (!website) {
@@ -131,7 +156,7 @@ const getSection = async (req, res) => {
             throwError(404, "Section not found")
         }
 
-        handleSuccessResponse(res, 200, "Successfully fetched section", section)
+        setCacheAndRespond(cacheKey, section, res, "Successfully fetched section");
     } catch (error) {
         handleErrorResponse(res, error)
     }
@@ -143,6 +168,9 @@ const updateSection = async (req, res) => {
     const userId = req.user.id;
     const content = req.body;
     const images = req.files;
+
+    const userWebsiteCacheKey = getUserWebsiteKey(userId, websiteId);
+    const sectionCacheKey = getUserWebsiteSectionKey(userId, websiteId, sectionId);
 
     try {
         // find website and populate its event + organizer
@@ -160,6 +188,13 @@ const updateSection = async (req, res) => {
         // ensure current user is the event organizer
         if (website.belongsToThisEvent.organizer.toString() !== userId) {
             throwError(403, "Unauthorized to edit this website")
+        }
+
+        let publicWebsiteCacheKey = null;
+        let userPublishedWebsitesCacheKey = null;
+        if (website.published && website.subdomain) {
+            publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
+            userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
         }
 
         // verify section existence
@@ -221,6 +256,8 @@ const updateSection = async (req, res) => {
 
         await website.save();
 
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, sectionCacheKey, userPublishedWebsitesCacheKey]);
+
         handleSuccessResponse(res, 200, "Successfully updated section", section)
     } catch (error) {
         handleErrorResponse(res, error)
@@ -231,6 +268,9 @@ const updateSection = async (req, res) => {
 const saveWebsite = async (req, res) => {
     const { websiteId } = req.params;
     const { sections } = req.body;
+    const userId = req.user.id;
+
+    const userWebsiteCacheKey = getUserWebsiteKey(userId, websiteId);
 
     try {
         if (!sections) {
@@ -243,9 +283,16 @@ const saveWebsite = async (req, res) => {
             throwError(400, "Section must be an array")
         }
 
-        const website = await Website.findById(websiteId).select("sections");
+        const website = await Website.findById(websiteId).select("sections published subdomain");
         if (!website) {
             throwError(404, "Website not found")
+        }
+
+        let publicWebsiteCacheKey = null;
+        let userPublishedWebsitesCacheKey = null;
+        if (website.published && website.subdomain) {
+            publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
+            userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
         }
 
         const imagesToDelete = [];
@@ -273,6 +320,8 @@ const saveWebsite = async (req, res) => {
 
         await website.save();
 
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, userPublishedWebsitesCacheKey]);
+
         // intentionally deleting without waiting for faster response
         if (imagesToDelete.length > 0) {
             deleteFromCloudinary(imagesToDelete);
@@ -289,6 +338,15 @@ const publishWebsite = async (req, res) => {
     const { websiteId } = req.params;
     const { subdomain } = req.body;
     const userId = req.user.id;
+
+    const userWebsiteCacheKey = getUserWebsiteKey(userId, websiteId);
+    const userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
+    const publicWebsiteCacheKey = getPublicWebsiteKey(subdomain); // website cache for this subdomain may not exist yet, though a negative cache still might (JIC)
+    const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(subdomain); // negative cache might be active
+
+    // Q. Why manual invalidation of negative caching?
+    // A: Random subdomain activates negative caching and a valid user might publish a website with that random subdomain before specified TTL.
+    // so keys associated with that subdomain should be cleared to avoid staleness/not found.
 
     try {
         // validate subdomain
@@ -332,6 +390,8 @@ const publishWebsite = async (req, res) => {
 
         await website.save();
 
+        await deleteCache([userWebsiteCacheKey, userPublishedWebsitesCacheKey, publicWebsiteCacheKey, subdomainOrganizerCacheKey]);
+
         handleSuccessResponse(res, 200, "Successfully published website", {
             // url: website.url,
             subdomain: website.subdomain,
@@ -343,6 +403,10 @@ const publishWebsite = async (req, res) => {
 
 const unpublishWebsite = async (req, res) => {
     const { websiteId } = req.params;
+    const userId = req.user.id;
+
+    const userWebsiteCacheKey = getUserWebsiteKey(userId, websiteId);
+    const userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
 
     try {
         const website = await Website.findById(websiteId).select(
@@ -357,12 +421,17 @@ const unpublishWebsite = async (req, res) => {
             throwError(400, "Website not published yet")
         }
 
+        const publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
+        const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(website.subdomain);
+
         website.published = false;
         website.url = null;
         website.subdomain = null;
         website.publishedOn = null;
 
         await website.save();
+
+        await deleteCache([userWebsiteCacheKey, publicWebsiteCacheKey, userPublishedWebsitesCacheKey, subdomainOrganizerCacheKey]);
 
         handleSuccessResponse(res, 200, "Successfully unpublished website")
     } catch (error) {
@@ -374,8 +443,13 @@ const unpublishWebsite = async (req, res) => {
 // get website for visitor
 const getPublicWebsite = async (req, res) => {
     const { subdomain } = req.params;
+    const cacheKey = getPublicWebsiteKey(subdomain);
 
     try {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched website", "Website not found")) {
+            return;
+        }
+
         const website = await Website.findOne({ subdomain, published: true })
             // .populate({
             //     path: "belongsToThisEvent",
@@ -384,10 +458,11 @@ const getPublicWebsite = async (req, res) => {
             .lean();
 
         if (!website) {
+            setNegativeCache(cacheKey);
             throwError(404, "Website not found")
         }
 
-        handleSuccessResponse(res, 200, "Successfully fetched website", website)
+        setCacheAndRespond(cacheKey, website, res, "Successfully fetched website");
     } catch (error) {
         handleErrorResponse(res, error)
     }
@@ -396,8 +471,13 @@ const getPublicWebsite = async (req, res) => {
 // get all publised websites of a particular organizer
 const getPublishedWebsites = async (req, res) => {
     const userId = req.user.id;
+    const cacheKey = getUserPublishedWebsitesKey(userId);
 
     try {
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched published websites")) {
+            return;
+        }
+
         const events = await Event.find({ organizer: userId })
             .select("eventName website")
             .populate({
@@ -414,18 +494,25 @@ const getPublishedWebsites = async (req, res) => {
             })
             .lean();
 
-        if (!events.length) {
-            throwError(404, "Events don't even exist to fetch published websites")
-        }
+        // if (!events.length) {
+        //     throwError(404, "Events don't even exist to fetch published websites")
+        // }
 
-        const publishedWebsites = events.map(({ eventName, website }) => (
-            {
+        // const publishedWebsites = events.map(({ eventName, website }) => (
+        //     {
+        //         eventName,
+        //         website
+        //     }
+        // )).filter(event => event.website);
+
+        const publishedWebsites = events
+            .filter(event => event.website) // Filter first to avoid unnecessary object creation
+            .map(({ eventName, website }) => ({
                 eventName,
                 website
-            }
-        )).filter(event => event.website);
+            }));
 
-        handleSuccessResponse(res, 200, "Successfully fetched published websites", publishedWebsites)
+        setCacheAndRespond(cacheKey, publishedWebsites, res, "Successfully fetched published websites");
     } catch (error) {
         handleErrorResponse(res, error)
     }
@@ -436,12 +523,14 @@ const deleteWebsite = async (req, res) => {
     const userId = req.user.id;
     const { websiteId } = req.params;
 
+    const userWebsiteCacheKey = getUserWebsiteKey(userId, websiteId);
+
     const session = await mongoose.startSession();
     session.startTransaction();
 
     try {
         const website = await Website.findById(websiteId)
-            .select("belongsToThisEvent")
+            .select("belongsToThisEvent published subdomain")
             .populate({
                 path: "belongsToThisEvent",
                 select: "organizer",
@@ -458,6 +547,15 @@ const deleteWebsite = async (req, res) => {
             throwError(403, "Unauthorized to delete this website")
         }
 
+        let publicWebsiteCacheKey = null;
+        let userPublishedWebsitesCacheKey = null;
+        let subdomainOrganizerCacheKey = null;
+        if (website.published && website.subdomain) {
+            publicWebsiteCacheKey = getPublicWebsiteKey(website.subdomain);
+            userPublishedWebsitesCacheKey = getUserPublishedWebsitesKey(userId);
+            subdomainOrganizerCacheKey = getSubdomainOrganizerKey(website.subdomain);
+        }
+
         // delete the website
         await Website.findByIdAndDelete(websiteId).session(session);
 
@@ -469,6 +567,15 @@ const deleteWebsite = async (req, res) => {
         ).session(session);
 
         await session.commitTransaction();
+
+        await deleteCache([
+            userWebsiteCacheKey,
+            publicWebsiteCacheKey,
+            userPublishedWebsitesCacheKey,
+            subdomainOrganizerCacheKey,
+            getUserEventKey(userId, website.belongsToThisEvent._id),
+            getUserEventsKey(userId)
+        ]);
 
         handleSuccessResponse(res, 200, "Successfully deleted website")
     } catch (error) {
@@ -484,7 +591,6 @@ const deleteWebsite = async (req, res) => {
 
 // save formdata and send email(form filler)
 const handleFormSubmission = async (req, res) => {
-    // const { firstname, lastname, phone, description, visitorEmail, organizerEmail } = req.body;
     const { firstname, lastname, phone, description, visitorEmail } = req.body;
 
     try {
@@ -497,25 +603,32 @@ const handleFormSubmission = async (req, res) => {
             throwError(400, "Required: visitorEmail");
         }
 
-        // if (!organizerEmail) {
-        //     throwError(400, "Required: organizerEmail");
-        // }
+        const subdomainOrganizerCacheKey = getSubdomainOrganizerKey(subdomain);
+        let userId = await getCache(subdomainOrganizerCacheKey, "Website or organizer doesn't exist");
 
-        // Identify the organizer from the subdomain to link this visitor data to their account
-        const website = await Website.findOne({ subdomain, published: true })
-            .select("belongsToThisEvent") // Skips loading heavy sections data
-            .populate({
-                path: "belongsToThisEvent",
-                select: "organizer -_id",
-            })
-            .lean();
-
-        const userId = website?.belongsToThisEvent?.organizer;
-
-        // website exist but user not found
         if (!userId) {
-            throwError(404, "Website or organizer doesn't exist");
+            // Identify the organizer from the subdomain to link this visitor data to their account
+            const website = await Website.findOne({ subdomain, published: true })
+                .select("belongsToThisEvent") // Skips loading heavy sections data
+                .populate({
+                    path: "belongsToThisEvent",
+                    select: "organizer -_id",
+                })
+                .lean();
+
+            userId = website?.belongsToThisEvent?.organizer?.toString();
+
+            // website exist but user not found
+            // this usually happens when bots try to hit the endpoint with random subdomain that doesn't exist(if subdomain exists, it is always associated with the userId)
+            if (!userId) {
+                setNegativeCache(subdomainOrganizerCacheKey);
+                throwError(404, "Website or organizer doesn't exist");
+            }
+
+            setCache(subdomainOrganizerCacheKey, userId);
         }
+
+        const userSubmissionsCacheKey = getUserSubmissionsKey(userId);
 
         // Attach the verified subdomain to the payload
         const submissionPayload = {
@@ -524,51 +637,48 @@ const handleFormSubmission = async (req, res) => {
             phone,
             description,
             visitorEmail,
-            // organizerEmail,
             subdomain,
         };
 
-        // 1. Save form data immediately with default "pending" status
-        const savedSubmission = await Submission.create({
-            ...submissionPayload,
-            organizer: userId
-        });
-
-        // 2. Attempt to send the email in an isolated try/catch
+        let emailStatus = "sent";
         try {
             await sendEmail(submissionPayload);
-
-            // Update status to "sent"
-            savedSubmission.emailStatus = "sent";
-            await savedSubmission.save();
-
-            handleSuccessResponse(res, 200, "Form data saved and email sent");
         } catch (emailErr) {
-            // Update status to "failed" and log the error message
-            savedSubmission.emailStatus = "failed";
-            // savedSubmission.emailError = emailErr.message;
-            await savedSubmission.save();
-
-            // Decide how you want to respond to the frontend:
-            // Option A: Throw an error so the user knows the email failed
-            // throwError(500, "Form data saved, but failed to send email");
-
-            // Option B: Return 200/207 if saving the form is the primary goal
-            handleSuccessResponse(res, 200, "Form saved, email failed");
+            emailStatus = "failed";
         }
 
+        await Submission.create({
+            ...submissionPayload,
+            organizer: userId,
+            emailStatus,
+        });
+
+        await deleteCache(userSubmissionsCacheKey);
+
+        const message =
+            emailStatus === "sent"
+                ? "Form data saved and email sent"
+                : "Form saved, email failed";
+
+        handleSuccessResponse(res, 200, message);
     } catch (error) {
         handleErrorResponse(res, error);
     }
 };
 
 const getSubmissions = async (req, res) => {
+    const userId = req.user.id;
+    const cacheKey = getUserSubmissionsKey(userId);
+
     try {
-        const userId = req.user.id;
+        if (await getCacheAndRespond(cacheKey, res, "Successfully fetched submissions")) {
+            return;
+        }
 
         // Fetch all submissions, sorted by newest first
         const submissions = await Submission.find({ organizer: userId }).sort({ createdAt: -1 }).lean();
-        handleSuccessResponse(res, 200, "Fetched submissions", submissions);
+
+        setCacheAndRespond(cacheKey, submissions, res, "Successfully fetched submissions");
     } catch (error) {
         handleErrorResponse(res, error);
     }
