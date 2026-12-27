@@ -1,16 +1,16 @@
 const User = require("../models/userModel");
-const { generateHashedPassword, comparePassword, generateToken, verifyToken, throwError, handleSuccessResponse, handleErrorResponse } = require("../helpers/utils");
+const { generateHashedPassword, comparePassword, generateToken, verifyToken, throwError, handleSuccessResponse, handleErrorResponse, getCookieConfig, clearAuthCookies } = require("../helpers/utils");
 const { senderEmailAddress, transporter } = require("../config/nodemailer");
 const validator = require("validator");
+const jwt = require("jsonwebtoken");
 
 // register new user/event organizer
 const registerUser = async (req, res) => {
   try {
     const { username, email, password } = req.body;
-    console.log("Incoming request for registering new user:\n", req.body);
 
     if (!username || !email || !password) {
-      throwError(400, "Required: ssername, email & password")
+      throwError(400, "Required: username, email & password")
     }
     if (!validator.isEmail(email)) {
       throwError(400, "Invalid format: email")
@@ -21,12 +21,12 @@ const registerUser = async (req, res) => {
 
     const existingUser = await User.findOne({ email });
     if (existingUser) {
-      throwError(409, "Email already registered")
+      throwError(409, "Email already registered");
     }
 
     const hashPassword = await generateHashedPassword(password);
 
-    User.create({
+    await User.create({
       username,
       email,
       password: hashPassword,
@@ -49,27 +49,19 @@ const loginUser = async (req, res) => {
 
     const user = await User.findOne({ email });
     if (!user) {
-      throwError(404, "User not registered")
+      throwError(401, "Invalid email or password")
     }
 
     const isPasswordMatch = await comparePassword(userPassword, user.password);
     if (!isPasswordMatch) {
-      throwError(401, "Incorrect Password")
+      throwError(401, "Invalid email or password")
     }
 
     const accessToken = generateToken(user._id, process.env.JWT_SECRET_ACCESS, "15m");
     const refreshToken = generateToken(user._id, process.env.JWT_SECRET_REFRESH, "7d");
 
-    const cookieConfig = {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'none',
-      path: '/',
-      maxAge: 7 * 24 * 60 * 60 * 1000
-    }
-
-    res.cookie('access_token', accessToken, cookieConfig);
-    res.cookie('refresh_token', refreshToken, cookieConfig);
+    res.cookie("access_token", accessToken, getCookieConfig("access"));
+    res.cookie("refresh_token", refreshToken, getCookieConfig("refresh"));
 
     handleSuccessResponse(res, 200, "Successfully logged in")
   } catch (error) {
@@ -85,19 +77,9 @@ const checkAuthState = async (_, res) => {
 
 // logout user by clearing tokens stored in cookies
 const logoutUser = async (_, res) => {
-  const cookieConfig = {
-    httpOnly: true,
-    secure: true,
-    sameSite: "none",
-    path: '/',
-  }
-
-  // clear both cookies
-  res.clearCookie("access_token", cookieConfig);
-  res.clearCookie("refresh_token", cookieConfig);
-
-  handleSuccessResponse(res, 200, "Successfully logged out")
-}
+  clearAuthCookies(res);
+  handleSuccessResponse(res, 200, "Successfully logged out");
+};
 
 // send reset-password-url in email to user
 const forgotPassword = async (req, res) => {
@@ -105,20 +87,19 @@ const forgotPassword = async (req, res) => {
 
   try {
     if (!email) {
-      throwError(400, "Required: email")
+      throwError(400, "Required: email");
     }
 
     const user = await User.findOne({ email });
 
+    // Prevent account enumeration: return generic success even if email doesn't exist
     if (!user) {
-      throwError(404, "User not found")
+      return handleSuccessResponse(res, 200, "If an account exists with that email, a reset link has been sent.");
     }
 
-    const resetToken = generateToken(user._id, process.env.JWT_SECRET_ACCESS, "5m");
-
-    if (!resetToken) {
-      throwError(500, "Failed to generate reset token")
-    }
+    // Dynamic secret: invalidates automatically once user.password changes
+    const secret = process.env.JWT_SECRET_RESET + user.password;
+    const resetToken = generateToken(user._id, secret, "15m");
 
     const resetUrl = `${process.env.FRONTEND_URL}/reset-password?token=${resetToken}`;
 
@@ -126,41 +107,54 @@ const forgotPassword = async (req, res) => {
       to: email,
       from: senderEmailAddress,
       subject: "Reset Password",
-      text: `You requested a password reset. Click the link below to reset your password: \n\n${resetUrl}`,
-      html: `<p>You requested a password reset. Click the link below to reset your password:</p><a href="${resetUrl}">Reset Password</a>`,
+      text: `You requested a password reset. Click the link below to reset your password(valid for 15 minutes): \n\n${resetUrl}`,
+      html: `<p>You requested a password reset. Click the link below to reset your password(valid for 15 minutes):</p><a href="${resetUrl}">Reset Password</a>`,
     };
 
     const response = await transporter.sendMail(mailOptions);
     console.log("Password reset email sent:", response);
 
-    handleSuccessResponse(res, 200, "Successfully sent password reset email")
+    handleSuccessResponse(res, 200, "If an account exists with that email, a reset link has been sent.");
   } catch (error) {
     handleErrorResponse(res, error)
   }
 };
 
-// reset password api, this api is used alongside forgot-password api
-// call this aip with the new access token generated by forgotPassword api
+// api endpoint to reset password, this api is used alongside forgotPassword api
+// this api gets called from resetUrl(with newPassword and token) sent to email by forgetPassword api
 const resetPassword = async (req, res) => {
-  const userId = req.user.id;
-  const { newPassword } = req.body;
-
   try {
-    if (!newPassword) {
-      throwError(400, "Required: newPassword")
+    const { token, newPassword } = req.body;
+
+    if (!token || !newPassword) {
+      throwError(400, "Required: token & newPassword");
     }
 
+    // decode payload without verifying yet to extract user ID
+    const { id: userId } = jwt.decode(token) || {};
+    if (!userId) {
+      throwError(400, "Invalid or malformed reset token");
+    }
+
+    // fetch user to get their current password hash
     const user = await User.findById(userId);
     if (!user) {
-      throwError(404, "User not found")
+      throwError(400, "Invalid or malformed reset token");
     }
 
-    const hashedPassword = await generateHashedPassword(newPassword);
+    // reconstruct the exact dynamic secret and verify signature + expiration
+    const secret = process.env.JWT_SECRET_RESET + user.password;
+    const result = verifyToken(token, secret);
 
-    user.password = hashedPassword;
+    if (!result?.valid) {
+      throwError(400, "Invalid or expired reset token");
+    }
+
+    // hash and save the new password (this immediately invalidates the token)
+    user.password = await generateHashedPassword(newPassword);
     await user.save();
 
-    handleSuccessResponse(res, 200, "Successfully reset password")
+    handleSuccessResponse(res, 200, "Password has been reset successfully.")
   } catch (error) {
     handleErrorResponse(res, error)
   }
@@ -168,12 +162,16 @@ const resetPassword = async (req, res) => {
 
 // update password
 const changePassword = async (req, res) => {
-  const userId = req.user.id;
-  const { oldPassword, newPassword } = req.body;
-
   try {
+    const userId = req.user.id;
+    const { oldPassword, newPassword } = req.body;
+
     if (!oldPassword || !newPassword) {
       throwError(400, "Required: oldPassword & newPassword")
+    }
+
+    if (oldPassword === newPassword) {
+      throwError(400, "New password must be different from old password");
     }
 
     const user = await User.findById(userId);
@@ -186,9 +184,7 @@ const changePassword = async (req, res) => {
       throwError(400, "Incorrect old password")
     }
 
-    const hashedPassword = await generateHashedPassword(newPassword);
-
-    user.password = hashedPassword;
+    user.password = await generateHashedPassword(newPassword);
     await user.save();
 
     handleSuccessResponse(res, 200, "Successfully updated password")
@@ -202,14 +198,14 @@ const refreshAccessToken = async (req, res) => {
   try {
     const refreshToken = req.cookies.refresh_token;
     if (!refreshToken) {
-      throwError(403, "Required: refreshToken")
+      throwError(401, "Required: refreshToken")
     }
 
     // verify refresh token
     const result = verifyToken(refreshToken, process.env.JWT_SECRET_REFRESH);
     if (!result?.valid) {
       // If the token is invalid or expired, handle the error (e.g., return 401)
-      throwError(result.statusCode, result.errorMessage)
+      throwError(result.statusCode || 401, result.errorMessage || "Invalid refresh token");
     }
 
     const userId = result.payload.id;
@@ -222,17 +218,12 @@ const refreshAccessToken = async (req, res) => {
 
     const newAccessToken = generateToken(userId, process.env.JWT_SECRET_ACCESS, "15m");
 
-    res.cookie("access_token", newAccessToken, {
-      httpOnly: true,
-      secure: true,
-      sameSite: "none",
-      path: '/',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie("access_token", newAccessToken, getCookieConfig("access"));
 
-    handleSuccessResponse(res, 200, "Successfully refreshed access token")
+    handleSuccessResponse(res, 200, "Successfully refreshed access token");
   } catch (error) {
-    handleErrorResponse(res, error)
+    clearAuthCookies(res);
+    handleErrorResponse(res, error);
   }
 };
 

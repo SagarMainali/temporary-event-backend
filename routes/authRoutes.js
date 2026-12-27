@@ -10,7 +10,7 @@ router
   .get("/checkAuthState", authenticate, checkAuthState)
   .post("/logout", authenticate, logoutUser)
   .post("/forgot-password", forgotPassword)
-  .post("/reset-password", authenticate, resetPassword)
+  .post("/reset-password", resetPassword)
   .post("/change-password", authenticate, changePassword)
   .post("/refresh-token", refreshAccessToken)
 

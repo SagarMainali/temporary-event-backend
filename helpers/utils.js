@@ -85,6 +85,31 @@ const handleSuccessResponse = (res, statusCode, message, data = null) => {
     res.status(statusCode).json(response);
 };
 
+const COOKIE_PATHS = {
+    access: "/",
+    refresh: "/auth/refresh-token",
+};
+
+const getCookieConfig = (type = "access") => {
+    return {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production", // true: send cookies in HTTPS only, so doesn't work for localhost(exception: chrome/firefox); false: send cookies in both HTTP & HTTPS;
+        sameSite: "lax",  // none: if different domains (but secure must be true); lax: if same domains (also works on localhost even with diff ports);
+        maxAge: 7 * 24 * 60 * 60 * 1000, // 7d for both accessToken and refreshToken. axios interceptor needs the expired access token to trigger refresh token endpoint
+        path: COOKIE_PATHS[type]
+    }
+}
+
+const clearAuthCookies = (res) => {
+    // strip maxAge to avoid depreciation warning logs
+    const { maxAge: accessMaxAge, ...accessOptions } = getCookieConfig("access");
+    const { maxAge: refreshMaxAge, ...refreshOptions } = getCookieConfig("refresh");
+
+    res.clearCookie("access_token", accessOptions);
+    res.clearCookie("refresh_token", refreshOptions);
+};
+
+
 module.exports = {
     generateHashedPassword,
     comparePassword,
@@ -92,5 +117,7 @@ module.exports = {
     verifyToken,
     throwError,
     handleErrorResponse,
-    handleSuccessResponse
+    handleSuccessResponse,
+    getCookieConfig,
+    clearAuthCookies
 };
