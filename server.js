@@ -4,6 +4,7 @@ const express = require("express");
 const cookieParser = require('cookie-parser');
 
 const authRoutes = require("./routes/authRoutes");
+const userRoutes = require("./routes/userRoutes");
 const templateRoutes = require("./routes/templateRoutes");
 const eventRoutes = require("./routes/eventRoutes");
 const websiteRoutes = require("./routes/websiteRoutes");
@@ -63,6 +64,7 @@ app.get("/test", (_, res) => {
 });
 
 app.use("/auth", authRoutes);
+app.use("/user", userRoutes);
 app.use("/template", templateRoutes);
 app.use("/event", eventRoutes);
 app.use("/website", websiteRoutes);
