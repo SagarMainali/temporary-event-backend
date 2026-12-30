@@ -1,5 +1,5 @@
 const User = require("../models/userModel");
-const { generateHashedPassword, comparePassword, generateToken, verifyToken, throwError, handleSuccessResponse, handleErrorResponse, getCookieConfig, clearAuthCookies } = require("../helpers/utils");
+const { generateHash, compareHash, generateToken, verifyToken, throwError, handleSuccessResponse, handleErrorResponse, getCookieConfig, clearAuthCookies } = require("../helpers/utils");
 const { senderEmailAddress, transporter } = require("../config/nodemailer");
 const validator = require("validator");
 const jwt = require("jsonwebtoken");
@@ -24,7 +24,7 @@ const registerUser = async (req, res) => {
       throwError(409, "Email already registered");
     }
 
-    const hashPassword = await generateHashedPassword(password);
+    const hashPassword = await generateHash(password);
 
     await User.create({
       username,
@@ -52,13 +52,14 @@ const loginUser = async (req, res) => {
       throwError(401, "Invalid email or password")
     }
 
-    const isPasswordMatch = await comparePassword(userPassword, user.password);
+    const isPasswordMatch = await compareHash(userPassword, user.password);
     if (!isPasswordMatch) {
       throwError(401, "Invalid email or password")
     }
 
     const accessToken = generateToken(user._id, process.env.JWT_SECRET_ACCESS, "15m");
     const refreshToken = generateToken(user._id, process.env.JWT_SECRET_REFRESH, "7d");
+    await User.updateOne({ _id: user._id }, { refreshToken });
 
     res.cookie("access_token", accessToken, getCookieConfig("access"));
     res.cookie("refresh_token", refreshToken, getCookieConfig("refresh"));
@@ -76,7 +77,9 @@ const checkAuthState = async (_, res) => {
 };
 
 // logout user by clearing tokens stored in cookies
-const logoutUser = async (_, res) => {
+const logoutUser = async (req, res) => {
+  await User.updateOne({ _id: req.user.id }, { refreshToken: null });
+
   clearAuthCookies(res);
   handleSuccessResponse(res, 200, "Successfully logged out");
 };
@@ -151,7 +154,7 @@ const resetPassword = async (req, res) => {
     }
 
     // hash and save the new password (this immediately invalidates the token)
-    user.password = await generateHashedPassword(newPassword);
+    user.password = await generateHash(newPassword);
     await user.save();
 
     handleSuccessResponse(res, 200, "Password has been reset successfully.")
@@ -179,12 +182,12 @@ const changePassword = async (req, res) => {
       throwError(404, "User not found")
     }
 
-    const isMatch = await comparePassword(oldPassword, user.password);
+    const isMatch = await compareHash(oldPassword, user.password);
     if (!isMatch) {
       throwError(400, "Incorrect old password")
     }
 
-    user.password = await generateHashedPassword(newPassword);
+    user.password = await generateHash(newPassword);
     await user.save();
 
     handleSuccessResponse(res, 200, "Successfully updated password")
@@ -210,15 +213,24 @@ const refreshAccessToken = async (req, res) => {
 
     const userId = result.payload.id;
 
-    // Check if the user exists in the database
-    const user = await User.findById(userId).select("_id").lean();
+    const newAccessToken = generateToken(userId, process.env.JWT_SECRET_ACCESS, "15m");
+    const newRefreshToken = generateToken(userId, process.env.JWT_SECRET_REFRESH, "7d");
+
+    // Rotate in one simple query: only succeeds if the DB token matches the incoming cookie
+    const user = User.findOneAndUpdate(
+      { _id: userId, refreshToken },
+      { refreshToken: newRefreshToken },
+      { new: true }
+    ).select("_id").lean();
+
+    // null means, either user doesn't exist OR an old/stolen token was replayed
     if (!user) {
-      throwError(404, "User not found")
+      await User.updateOne({ _id: userId }, { refreshToken: null }); // force re-login
+      throwError(401, "Invalid or reused refresh token");
     }
 
-    const newAccessToken = generateToken(userId, process.env.JWT_SECRET_ACCESS, "15m");
-
     res.cookie("access_token", newAccessToken, getCookieConfig("access"));
+    res.cookie("refresh_token", newRefreshToken, getCookieConfig("refresh"));
 
     handleSuccessResponse(res, 200, "Successfully refreshed access token");
   } catch (error) {

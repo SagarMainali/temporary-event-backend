@@ -30,23 +30,23 @@ const verifyToken = (token, secret) => {
     }
 };
 
-const generateHashedPassword = async (password) => {
+const generateHash = async (password) => {
     try {
         const saltRounds = 10;
         const hashedPassword = await bcrypt.hash(password, saltRounds);
         return hashedPassword;
     } catch (error) {
-        console.log("🚀 ~ hashedPassword ~ error:", error)
+        console.log("🚀 ~ generateHash ~ error:", error)
         return null
     }
 };
 
-const comparePassword = async (password, hashedPassword) => {
+const compareHash = async (password, hashedPassword) => {
     try {
         const match = await bcrypt.compare(password, hashedPassword);
         return match;
     } catch (error) {
-        console.log("🚀 ~ comparePassword ~ error:", error)
+        console.log("🚀 ~ compareHash ~ error:", error)
         return false
     }
 };
@@ -111,8 +111,8 @@ const clearAuthCookies = (res) => {
 
 
 module.exports = {
-    generateHashedPassword,
-    comparePassword,
+    generateHash,
+    compareHash,
     generateToken,
     verifyToken,
     throwError,

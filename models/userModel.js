@@ -15,6 +15,7 @@ const userSchema = new mongoose.Schema(
 
     // array of reference to event specific to particular user
     events: [{ type: mongoose.Schema.Types.ObjectId, ref: "Event" }],
+    refreshToken: { type: String, default: null },
   },
   {
     timestamps: true
